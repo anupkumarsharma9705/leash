@@ -14,6 +14,7 @@ import com.leash.policy.PolicyOutcome;
 import com.leash.policy.PolicyReason;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -58,19 +59,53 @@ public class JdbcPaymentStore implements PaymentStore {
 
   private static final String FIND_BY_ID = "SELECT * FROM payment_requests WHERE id = ?";
 
+  private static final String FIND_STALE_SUBMISSIONS =
+      """
+      SELECT * FROM payment_requests
+      WHERE state IN ('APPROVED', 'SUBMITTING')
+        AND (
+          (next_attempt_at IS NOT NULL AND next_attempt_at <= ?)
+          OR (next_attempt_at IS NULL AND updated_at < ?)
+        )
+      ORDER BY updated_at
+      LIMIT ?
+      """;
+
   private static final String FIND_STALE_BY_STATE =
       """
       SELECT * FROM payment_requests
-      WHERE state = ? AND updated_at < ?
+      WHERE state = ?
+        AND (
+          (next_attempt_at IS NOT NULL AND next_attempt_at <= ?)
+          OR (next_attempt_at IS NULL AND updated_at < ?)
+        )
       ORDER BY updated_at
       LIMIT ?
+      """;
+
+  private static final String RECORD_RETRY_FAILURE =
+      """
+      UPDATE payment_requests
+      SET attempt_count = attempt_count + 1,
+          next_attempt_at = ? + LEAST(
+              (? * POWER(2, LEAST(attempt_count, 20))) * INTERVAL '1 second',
+              ? * INTERVAL '1 second'
+          )
+      WHERE id = ? AND state IN ('APPROVED', 'SUBMITTING', 'SUBMITTED')
+      """;
+
+  private static final String CLEAR_RETRY_STATE =
+      """
+      UPDATE payment_requests
+      SET attempt_count = 0, next_attempt_at = NULL
+      WHERE id = ?
       """;
 
   private static final String BUDGET_TOTALS =
       """
       SELECT
           COALESCE(SUM(
-              CASE WHEN state IN ('APPROVED', 'SUBMITTED', 'SUCCEEDED')
+              CASE WHEN state IN ('APPROVED', 'SUBMITTING', 'SUBMITTED', 'SUCCEEDED')
                    THEN amount_minor ELSE 0 END
           ), 0)::bigint AS spent_minor,
           COALESCE(SUM(
@@ -85,7 +120,7 @@ public class JdbcPaymentStore implements PaymentStore {
       """
       SELECT agent_id,
              COALESCE(SUM(
-                 CASE WHEN state IN ('APPROVED', 'SUBMITTED', 'SUCCEEDED')
+                 CASE WHEN state IN ('APPROVED', 'SUBMITTING', 'SUBMITTED', 'SUCCEEDED')
                       THEN amount_minor ELSE 0 END
              ), 0)::bigint AS spent_minor,
              COALESCE(SUM(
@@ -262,14 +297,38 @@ public class JdbcPaymentStore implements PaymentStore {
   }
 
   @Override
+  public List<PaymentRecord> findStaleSubmissions(
+      Instant updatedBefore, Instant retryDueBefore, int limit) {
+    return jdbcTemplate.query(
+        FIND_STALE_SUBMISSIONS,
+        (resultSet, rowNumber) -> mapRecord(resultSet),
+        timestamp(retryDueBefore),
+        timestamp(updatedBefore),
+        limit);
+  }
+
+  @Override
   public List<PaymentRecord> findStaleByState(
-      PaymentState state, Instant updatedBefore, int limit) {
+      PaymentState state, Instant updatedBefore, Instant retryDueBefore, int limit) {
     return jdbcTemplate.query(
         FIND_STALE_BY_STATE,
         (resultSet, rowNumber) -> mapRecord(resultSet),
         state.name(),
+        timestamp(retryDueBefore),
         timestamp(updatedBefore),
         limit);
+  }
+
+  @Override
+  public void recordRetryFailure(
+      UUID paymentId, Instant now, Duration baseBackoff, Duration maxBackoff) {
+    jdbcTemplate.update(
+        RECORD_RETRY_FAILURE, timestamp(now), seconds(baseBackoff), seconds(maxBackoff), paymentId);
+  }
+
+  @Override
+  public void clearRetryState(UUID paymentId) {
+    jdbcTemplate.update(CLEAR_RETRY_STATE, paymentId);
   }
 
   @Override
@@ -430,7 +489,9 @@ public class JdbcPaymentStore implements PaymentStore {
             resultSet.getLong("budget_reserved_minor")),
         resultSet.getLong("version"),
         resultSet.getObject("created_at", OffsetDateTime.class).toInstant(),
-        resultSet.getObject("updated_at", OffsetDateTime.class).toInstant());
+        resultSet.getObject("updated_at", OffsetDateTime.class).toInstant(),
+        resultSet.getInt("attempt_count"),
+        instantOrNull(resultSet, "next_attempt_at"));
   }
 
   private PendingApproval mapPendingApproval(ResultSet resultSet) throws SQLException {
@@ -466,5 +527,9 @@ public class JdbcPaymentStore implements PaymentStore {
 
   private static OffsetDateTime timestamp(Instant instant) {
     return OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
+  }
+
+  private static double seconds(Duration duration) {
+    return duration.toMillis() / 1000.0;
   }
 }

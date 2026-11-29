@@ -19,7 +19,10 @@ public final class PaymentStateMachine {
   private static final Map<PaymentState, Set<PaymentState>> ALLOWED_TRANSITIONS =
       Map.of(
           PaymentState.PENDING_APPROVAL, Set.of(PaymentState.APPROVED, PaymentState.REJECTED),
-          PaymentState.APPROVED, Set.of(PaymentState.SUBMITTED, PaymentState.FAILED),
+          PaymentState.APPROVED,
+              Set.of(PaymentState.SUBMITTING, PaymentState.SUBMITTED, PaymentState.FAILED),
+          PaymentState.SUBMITTING,
+              Set.of(PaymentState.APPROVED, PaymentState.SUBMITTED, PaymentState.FAILED),
           PaymentState.SUBMITTED, Set.of(PaymentState.SUCCEEDED, PaymentState.FAILED),
           PaymentState.SUCCEEDED, Set.of(),
           PaymentState.FAILED, Set.of(),

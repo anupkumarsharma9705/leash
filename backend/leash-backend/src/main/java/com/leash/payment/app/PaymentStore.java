@@ -6,6 +6,7 @@ import com.leash.payment.domain.BudgetTotals;
 import com.leash.payment.domain.PaymentRecord;
 import com.leash.payment.domain.PaymentState;
 import com.leash.payment.domain.PendingApproval;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
@@ -38,10 +39,30 @@ public interface PaymentStore {
   long count(PaymentListFilter filter);
 
   /**
-   * Returns payments in one state whose {@code updated_at} is older than the given instant, oldest
-   * first. Used by the reconciler to find stuck submissions and stale status polls.
+   * Returns {@code APPROVED} and {@code SUBMITTING} payments whose {@code updated_at} is older than
+   * the given instant and whose persisted retry gate has expired, oldest first. Used by the
+   * reconciler to recover crashed or transiently failed submissions.
    */
-  List<PaymentRecord> findStaleByState(PaymentState state, Instant updatedBefore, int limit);
+  List<PaymentRecord> findStaleSubmissions(
+      Instant updatedBefore, Instant retryDueBefore, int limit);
+
+  /**
+   * Returns payments in one state whose {@code updated_at} is older than the given instant and
+   * whose persisted retry gate has expired, oldest first. Used by the reconciler to poll stale
+   * submissions.
+   */
+  List<PaymentRecord> findStaleByState(
+      PaymentState state, Instant updatedBefore, Instant retryDueBefore, int limit);
+
+  /**
+   * Persists one failed repair attempt: increments {@code attempt_count} and sets {@code
+   * next_attempt_at} from the new count using exponential backoff. The increment happens in SQL so
+   * two reconciler instances cannot lose an attempt.
+   */
+  void recordRetryFailure(UUID paymentId, Instant now, Duration baseBackoff, Duration maxBackoff);
+
+  /** Clears the persisted retry state after a repair succeeds. */
+  void clearRetryState(UUID paymentId);
 
   /** Budget aggregates for one agent and one half-open period, scoped to committed states. */
   BudgetTotals budgetTotals(UUID agentId, Instant startInclusive, Instant endExclusive);

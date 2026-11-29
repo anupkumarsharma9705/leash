@@ -18,6 +18,9 @@ import com.leash.paypal.FakePayPalPayoutsClient;
 import com.leash.paypal.PayPalPayoutException;
 import com.leash.paypal.PayPalWebhookHeaders;
 import com.leash.paypal.PayPalWebhookVerifier;
+import com.leash.webhook.app.WebhookReplayJob;
+import com.leash.webhook.app.WebhookReplaySummary;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -58,6 +61,7 @@ class PayPalWebhookPaymentIntegrationTest {
   @Autowired private FakePayPalPayoutsClient paypal;
   @Autowired private LedgerService ledgerService;
   @Autowired private PaymentReconciler reconciler;
+  @Autowired private WebhookReplayJob replayJob;
   @Autowired private MutableClock clock;
   @Autowired private ObjectMapper objectMapper;
 
@@ -332,6 +336,80 @@ class PayPalWebhookPaymentIntegrationTest {
     assertThat(processedAt("WH-CONCURRENT")).isNotNull();
   }
 
+  @Test
+  void localReplayAppliesAnUnprocessedEventWithoutPayPalRedelivery() throws Exception {
+    CreatedAgent agent = newAgent();
+    UUID paymentId = createSubmittedPayment(agent, "invoice-local-replay");
+    insertUnprocessedWebhook(
+        "WH-LOCAL-REPLAY",
+        "PAYMENT.PAYOUTS-ITEM.SUCCEEDED",
+        paymentId,
+        "fake-batch-1",
+        "SUCCESS",
+        NOW.minus(Duration.ofMinutes(5)));
+
+    WebhookReplaySummary summary = replayJob.replayOnce();
+
+    assertThat(summary.replayed()).isEqualTo(1);
+    assertThat(summary.failures()).isZero();
+    assertThat(paymentState(paymentId)).isEqualTo("SUCCEEDED");
+    assertThat(processedAt("WH-LOCAL-REPLAY")).isNotNull();
+    assertThat(webhookStatusEvents(paymentId)).hasSize(1);
+  }
+
+  @Test
+  void localReplayContinuesPastAnEventThatCannotBeAppliedYet() throws Exception {
+    CreatedAgent agent = newAgent();
+    paypal.failNextSubmission(new PayPalPayoutException("Simulated crash", null, null));
+    UUID stuckId = createPayment(agent, "invoice-local-replay-stuck", "APPROVED");
+    paypal.clearFailure();
+    UUID readyId = createSubmittedPayment(agent, "invoice-local-replay-ready");
+
+    insertUnprocessedWebhook(
+        "WH-STUCK",
+        "PAYMENT.PAYOUTS-ITEM.SUCCEEDED",
+        stuckId,
+        "fake-batch-1",
+        "SUCCESS",
+        NOW.minus(Duration.ofMinutes(4)));
+    insertUnprocessedWebhook(
+        "WH-READY",
+        "PAYMENT.PAYOUTS-ITEM.SUCCEEDED",
+        readyId,
+        "fake-batch-1",
+        "SUCCESS",
+        NOW.minus(Duration.ofMinutes(3)));
+
+    WebhookReplaySummary summary = replayJob.replayOnce();
+
+    assertThat(summary.replayed()).isEqualTo(1);
+    assertThat(summary.failures()).isEqualTo(1);
+    assertThat(paymentState(stuckId)).isEqualTo("APPROVED");
+    assertThat(processedAt("WH-STUCK")).isNull();
+    assertThat(paymentState(readyId)).isEqualTo("SUCCEEDED");
+    assertThat(processedAt("WH-READY")).isNotNull();
+  }
+
+  @Test
+  void localReplayIgnoresEventsThatAreTooNewToHaveSettled() throws Exception {
+    CreatedAgent agent = newAgent();
+    UUID paymentId = createSubmittedPayment(agent, "invoice-local-replay-too-new");
+    insertUnprocessedWebhook(
+        "WH-TOO-NEW",
+        "PAYMENT.PAYOUTS-ITEM.SUCCEEDED",
+        paymentId,
+        "fake-batch-1",
+        "SUCCESS",
+        NOW.minus(Duration.ofSeconds(5)));
+
+    WebhookReplaySummary summary = replayJob.replayOnce();
+
+    assertThat(summary.replayed()).isZero();
+    assertThat(summary.failures()).isZero();
+    assertThat(paymentState(paymentId)).isEqualTo("SUBMITTED");
+    assertThat(processedAt("WH-TOO-NEW")).isNull();
+  }
+
   private CreatedAgent newAgent() {
     return agentService.createAgent("Webhook Agent", 50_000, 10_000, List.of(ALICE));
   }
@@ -365,6 +443,38 @@ class PayPalWebhookPaymentIntegrationTest {
   private ResultActions postItemWebhook(
       String eventId, String eventType, UUID paymentId, String payoutBatchId, String itemStatus)
       throws Exception {
+    Map<String, Object> body =
+        itemWebhookBody(eventId, eventType, paymentId, payoutBatchId, itemStatus);
+    return mockMvc.perform(
+        post("/webhooks/paypal")
+            .header("PAYPAL-TRANSMISSION-ID", "tx-" + eventId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(body)));
+  }
+
+  private void insertUnprocessedWebhook(
+      String eventId,
+      String eventType,
+      UUID paymentId,
+      String payoutBatchId,
+      String itemStatus,
+      Instant receivedAt)
+      throws Exception {
+    Map<String, Object> body =
+        itemWebhookBody(eventId, eventType, paymentId, payoutBatchId, itemStatus);
+    jdbcTemplate.update(
+        """
+        INSERT INTO webhook_events (event_id, event_type, raw_body, received_at)
+        VALUES (?, ?, CAST(? AS JSONB), ?)
+        """,
+        eventId,
+        eventType,
+        objectMapper.writeValueAsString(body),
+        Timestamp.from(receivedAt));
+  }
+
+  private static Map<String, Object> itemWebhookBody(
+      String eventId, String eventType, UUID paymentId, String payoutBatchId, String itemStatus) {
     Map<String, Object> resource = new LinkedHashMap<>();
     resource.put("payout_batch_id", payoutBatchId);
     resource.put("transaction_status", itemStatus);
@@ -374,11 +484,7 @@ class PayPalWebhookPaymentIntegrationTest {
     body.put("id", eventId);
     body.put("event_type", eventType);
     body.put("resource", resource);
-    return mockMvc.perform(
-        post("/webhooks/paypal")
-            .header("PAYPAL-TRANSMISSION-ID", "tx-" + eventId)
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(objectMapper.writeValueAsString(body)));
+    return body;
   }
 
   private String paymentState(UUID paymentId) {

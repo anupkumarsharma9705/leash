@@ -64,6 +64,7 @@ class PaymentStateMachineTest {
   void nonTerminalStatesAreNotTerminal() {
     assertThat(machine.isTerminal(PaymentState.PENDING_APPROVAL)).isFalse();
     assertThat(machine.isTerminal(PaymentState.APPROVED)).isFalse();
+    assertThat(machine.isTerminal(PaymentState.SUBMITTING)).isFalse();
     assertThat(machine.isTerminal(PaymentState.SUBMITTED)).isFalse();
   }
 
@@ -72,7 +73,11 @@ class PaymentStateMachineTest {
     assertThat(machine.allowedTargets(PaymentState.PENDING_APPROVAL))
         .containsExactlyInAnyOrder(PaymentState.APPROVED, PaymentState.REJECTED);
     assertThat(machine.allowedTargets(PaymentState.APPROVED))
-        .containsExactlyInAnyOrder(PaymentState.SUBMITTED, PaymentState.FAILED);
+        .containsExactlyInAnyOrder(
+            PaymentState.SUBMITTING, PaymentState.SUBMITTED, PaymentState.FAILED);
+    assertThat(machine.allowedTargets(PaymentState.SUBMITTING))
+        .containsExactlyInAnyOrder(
+            PaymentState.APPROVED, PaymentState.SUBMITTED, PaymentState.FAILED);
     assertThat(machine.allowedTargets(PaymentState.SUBMITTED))
         .containsExactlyInAnyOrder(PaymentState.SUCCEEDED, PaymentState.FAILED);
     assertThat(machine.allowedTargets(PaymentState.SUCCEEDED)).isEmpty();
@@ -92,6 +97,8 @@ class PaymentStateMachineTest {
   void successCannotBeReachedBeforeSubmission() {
     assertThat(machine.canTransition(PaymentState.SUBMITTED, PaymentState.SUCCEEDED)).isTrue();
     assertThat(machine.canTransition(PaymentState.SUBMITTED, PaymentState.FAILED)).isTrue();
+    assertThat(machine.canTransition(PaymentState.SUBMITTING, PaymentState.SUBMITTED)).isTrue();
+    assertThat(machine.canTransition(PaymentState.SUBMITTING, PaymentState.SUCCEEDED)).isFalse();
     assertThat(machine.canTransition(PaymentState.PENDING_APPROVAL, PaymentState.SUCCEEDED))
         .isFalse();
     assertThat(machine.canTransition(PaymentState.APPROVED, PaymentState.SUCCEEDED)).isFalse();
@@ -129,7 +136,12 @@ class PaymentStateMachineTest {
     Map<PaymentState, Set<PaymentState>> table = new EnumMap<>(PaymentState.class);
     table.put(
         PaymentState.PENDING_APPROVAL, EnumSet.of(PaymentState.APPROVED, PaymentState.REJECTED));
-    table.put(PaymentState.APPROVED, EnumSet.of(PaymentState.SUBMITTED, PaymentState.FAILED));
+    table.put(
+        PaymentState.APPROVED,
+        EnumSet.of(PaymentState.SUBMITTING, PaymentState.SUBMITTED, PaymentState.FAILED));
+    table.put(
+        PaymentState.SUBMITTING,
+        EnumSet.of(PaymentState.APPROVED, PaymentState.SUBMITTED, PaymentState.FAILED));
     table.put(PaymentState.SUBMITTED, EnumSet.of(PaymentState.SUCCEEDED, PaymentState.FAILED));
     table.put(PaymentState.SUCCEEDED, EnumSet.noneOf(PaymentState.class));
     table.put(PaymentState.FAILED, EnumSet.noneOf(PaymentState.class));

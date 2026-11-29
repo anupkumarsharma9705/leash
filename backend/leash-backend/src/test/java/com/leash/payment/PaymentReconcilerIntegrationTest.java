@@ -330,7 +330,7 @@ class PaymentReconcilerIntegrationTest {
     Long committed =
         jdbcTemplate.queryForObject(
             "SELECT COALESCE(SUM(amount_minor), 0) FROM payment_requests"
-                + " WHERE state IN ('APPROVED', 'SUBMITTED', 'SUCCEEDED')",
+                + " WHERE state IN ('APPROVED', 'SUBMITTING', 'SUBMITTED', 'SUCCEEDED')",
             Long.class);
     return committed == null ? 0 : committed;
   }

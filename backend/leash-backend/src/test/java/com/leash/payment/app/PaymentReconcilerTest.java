@@ -24,8 +24,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Unit coverage for the reconciler's failure policy.
  *
- * <p>The integration test proves the database-facing behavior; these tests isolate the in-memory
- * circuit breaker and backoff-pruning state so they can be exercised without a PayPal or database
+ * <p>The integration test proves the database-facing behavior; these tests isolate the circuit
+ * breaker and the persisted retry gate so they can be exercised without a PayPal or database
  * dependency.
  */
 class PaymentReconcilerTest {
@@ -34,8 +34,7 @@ class PaymentReconcilerTest {
 
   @Test
   void tripsTheBreakerAfterConsecutiveFailedPassesAndSkipsUntilThePauseExpires() {
-    PaymentRecord payment = approvedPayment();
-    FakePaymentStore store = new FakePaymentStore(payment);
+    FakePaymentStore store = new FakePaymentStore(approvedPayment());
     TransientGateway gateway = new TransientGateway();
     MutableClock clock = new MutableClock(START);
     PaymentReconciler reconciler =
@@ -60,29 +59,56 @@ class PaymentReconcilerTest {
   }
 
   @Test
-  void prunesBackoffForPaymentsThatAreNoLongerOpen() {
-    PaymentRecord payment = approvedPayment();
-    FakePaymentStore store = new FakePaymentStore(payment);
-    TransientGateway gateway = new TransientGateway();
+  void aNewReconcilerInstanceHonorsThePersistedBackoff() {
+    FakePaymentStore store = new FakePaymentStore(approvedPayment());
+    TransientGateway firstGateway = new TransientGateway();
     MutableClock clock = new MutableClock(START);
+    PaymentReconciler first =
+        new PaymentReconciler(
+            store, firstGateway, null, null, properties(10, Duration.ofMinutes(5)), clock);
+
+    first.reconcileOnce();
+    assertThat(firstGateway.attempts).isEqualTo(1);
+    assertThat(store.attemptCount).isEqualTo(1);
+    assertThat(store.nextAttemptAt).isEqualTo(START.plusSeconds(30));
+
+    // Simulate a restart: a brand-new reconciler with the same persisted store must not reset the
+    // backoff or retry inside the window.
+    TransientGateway secondGateway = new TransientGateway();
+    clock.setInstant(START.plusSeconds(10));
+    PaymentReconciler second =
+        new PaymentReconciler(
+            store, secondGateway, null, null, properties(10, Duration.ofMinutes(5)), clock);
+
+    assertThat(second.reconcileOnce().approvedRetried()).isZero();
+    assertThat(secondGateway.attempts).isZero();
+
+    clock.setInstant(START.plusSeconds(31));
+    second.reconcileOnce();
+    assertThat(secondGateway.attempts).isEqualTo(1);
+    assertThat(store.attemptCount).isEqualTo(2);
+  }
+
+  @Test
+  void clearsThePersistedRetryStateAfterARepairSucceeds() {
+    FakePaymentStore store = new FakePaymentStore(approvedPayment());
+    MutableClock clock = new MutableClock(START);
+    TransientGateway gateway = new TransientGateway();
     PaymentReconciler reconciler =
         new PaymentReconciler(
             store, gateway, null, null, properties(10, Duration.ofMinutes(5)), clock);
 
-    reconciler.scheduledReconcile();
-    assertThat(gateway.attempts).isEqualTo(1);
+    reconciler.reconcileOnce();
+    assertThat(store.attemptCount).isEqualTo(1);
+    assertThat(store.nextAttemptAt).isNotNull();
 
-    // The payment was resolved elsewhere (for example by a webhook) while its backoff was active.
-    // The next pass must drop the stale entry.
-    clock.advance(Duration.ofSeconds(1));
-    store.prunedState = PaymentState.SUCCEEDED;
-    reconciler.scheduledReconcile();
-    assertThat(gateway.attempts).isEqualTo(1);
+    gateway.succeed = true;
+    clock.advance(Duration.ofSeconds(31));
+    ReconciliationSummary summary = reconciler.reconcileOnce();
 
-    // If the row is APPROVED again (a test-only inconsistency), the old backoff must be gone.
-    store.prunedState = PaymentState.APPROVED;
-    reconciler.scheduledReconcile();
-    assertThat(gateway.attempts).isEqualTo(2);
+    assertThat(summary.approvedRetried()).isEqualTo(1);
+    assertThat(store.attemptCount).isZero();
+    assertThat(store.nextAttemptAt).isNull();
   }
 
   private static ReconcilerProperties properties(int maxFailures, Duration pause) {
@@ -123,36 +149,119 @@ class PaymentReconcilerTest {
   private static final class TransientGateway extends PaymentGatewayService {
 
     private int attempts;
+    private boolean succeed;
 
     private TransientGateway() {
       super(null, null);
     }
 
     @Override
-    public PaymentResult retryApproved(PaymentRecord record) {
+    public PaymentResult retrySubmission(PaymentRecord record) {
       attempts++;
-      return PaymentResult.from(record, false);
+      if (!succeed) {
+        return PaymentResult.from(record, false);
+      }
+      PaymentRecord submitted =
+          new PaymentRecord(
+              record.id(),
+              record.agentId(),
+              record.idempotencyKey(),
+              record.requestFingerprint(),
+              record.payeeEmail(),
+              record.amountMinor(),
+              record.currency(),
+              record.memo(),
+              PaymentState.SUBMITTED,
+              record.decisionOutcome(),
+              record.decisionReasons(),
+              "fake-batch-1",
+              "PENDING",
+              record.budget(),
+              record.version() + 1,
+              record.createdAt(),
+              record.updatedAt(),
+              record.attemptCount(),
+              record.nextAttemptAt());
+      return PaymentResult.from(submitted, false);
     }
   }
 
   private static final class FakePaymentStore implements PaymentStore {
 
     private final PaymentRecord payment;
-    private PaymentState prunedState = PaymentState.APPROVED;
+    private int attemptCount;
+    private Instant nextAttemptAt;
 
     private FakePaymentStore(PaymentRecord payment) {
       this.payment = payment;
     }
 
     @Override
+    public List<PaymentRecord> findStaleSubmissions(
+        Instant updatedBefore, Instant retryDueBefore, int limit) {
+      if (payment.state() != PaymentState.APPROVED && payment.state() != PaymentState.SUBMITTING) {
+        return List.of();
+      }
+      if (nextAttemptAt != null) {
+        if (nextAttemptAt.isAfter(retryDueBefore)) {
+          return List.of();
+        }
+      } else if (!payment.updatedAt().isBefore(updatedBefore)) {
+        return List.of();
+      }
+      return List.of(withRetryState(payment));
+    }
+
+    @Override
     public List<PaymentRecord> findStaleByState(
-        PaymentState state, Instant updatedBefore, int limit) {
-      return state == PaymentState.APPROVED ? List.of(payment) : List.of();
+        PaymentState state, Instant updatedBefore, Instant retryDueBefore, int limit) {
+      return List.of();
+    }
+
+    @Override
+    public void recordRetryFailure(
+        UUID paymentId, Instant now, Duration baseBackoff, Duration maxBackoff) {
+      attemptCount++;
+      int exponent = Math.min(Math.max(attemptCount - 1, 0), 20);
+      Duration delay = baseBackoff.multipliedBy(1L << exponent);
+      if (delay.compareTo(maxBackoff) > 0) {
+        delay = maxBackoff;
+      }
+      nextAttemptAt = now.plus(delay);
+    }
+
+    @Override
+    public void clearRetryState(UUID paymentId) {
+      attemptCount = 0;
+      nextAttemptAt = null;
+    }
+
+    private PaymentRecord withRetryState(PaymentRecord record) {
+      return new PaymentRecord(
+          record.id(),
+          record.agentId(),
+          record.idempotencyKey(),
+          record.requestFingerprint(),
+          record.payeeEmail(),
+          record.amountMinor(),
+          record.currency(),
+          record.memo(),
+          record.state(),
+          record.decisionOutcome(),
+          record.decisionReasons(),
+          record.paypalBatchId(),
+          record.rawStatus(),
+          record.budget(),
+          record.version(),
+          record.createdAt(),
+          record.updatedAt(),
+          attemptCount,
+          nextAttemptAt);
     }
 
     @Override
     public Map<UUID, PaymentState> statesFor(Collection<UUID> paymentIds) {
-      return Map.of(payment.id(), prunedState);
+      return Map.of(payment.id(), payment.state());
     }
 
     @Override

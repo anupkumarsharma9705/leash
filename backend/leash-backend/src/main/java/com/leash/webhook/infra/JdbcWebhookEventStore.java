@@ -4,6 +4,8 @@ import com.leash.webhook.app.WebhookEventStore;
 import com.leash.webhook.domain.WebhookEvent;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -34,6 +36,26 @@ public class JdbcWebhookEventStore implements WebhookEventStore {
             event.rawBody(),
             Timestamp.from(event.receivedAt()));
     return updated == 1;
+  }
+
+  @Override
+  public List<WebhookEvent> findUnprocessed(Instant receivedBefore, int limit) {
+    return jdbcTemplate.query(
+        """
+        SELECT event_id, event_type, raw_body::text AS raw_body, received_at
+        FROM webhook_events
+        WHERE processed_at IS NULL AND received_at < ?
+        ORDER BY received_at
+        LIMIT ?
+        """,
+        (resultSet, rowNumber) ->
+            new WebhookEvent(
+                resultSet.getString("event_id"),
+                resultSet.getString("event_type"),
+                resultSet.getString("raw_body"),
+                resultSet.getObject("received_at", OffsetDateTime.class).toInstant()),
+        Timestamp.from(receivedBefore),
+        limit);
   }
 
   @Override

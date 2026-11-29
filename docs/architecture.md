@@ -65,6 +65,8 @@ sequenceDiagram
         Note over T,DB: COMMIT
     end
     alt decision is APPROVE
+        G->>T: claimSubmission(...)
+        Note over T,DB: APPROVED -> SUBMITTING, COMMIT
         G->>P: POST /v1/payments/payouts (outside every transaction)
         Note right of P: PayPal-Request-Id = paymentId
         P-->>G: batch id, item status
@@ -85,8 +87,9 @@ sequenceDiagram
 Key invariants:
 
 1. **The decision commits before PayPal is called.** A crash or network failure between TX-A and
-   submission leaves the payment `APPROVED`; the reconciler finishes it with the same payment id as
-   the PayPal idempotency key.
+   submission leaves the payment `APPROVED`; a crash after the submission claim leaves it
+   `SUBMITTING`. The reconciler finishes both with the same payment id as the PayPal idempotency
+   key.
 2. **The agent row is the budget lock.** Every decision, approval, policy edit, suspend, and resume
    takes `PESSIMISTIC_WRITE` on that agent first. This gives one lock order and serializes budget
    checks for the agent.

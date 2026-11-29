@@ -23,6 +23,7 @@ const PAGE_SIZES = [25, 50, 100]
 const STATUS_OPTIONS: PaymentState[] = [
   'PENDING_APPROVAL',
   'APPROVED',
+  'SUBMITTING',
   'SUBMITTED',
   'SUCCEEDED',
   'FAILED',

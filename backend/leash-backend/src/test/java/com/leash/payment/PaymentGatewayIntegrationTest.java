@@ -133,7 +133,8 @@ class PaymentGatewayIntegrationTest {
     assertThat(row.get("decision_outcome")).isEqualTo("APPROVE");
     assertThat(row.get("paypal_batch_id")).isEqualTo("fake-batch-1");
     assertThat(row.get("raw_status")).isEqualTo("PENDING");
-    assertThat(row.get("version")).isEqualTo(1L);
+    // APPROVED -> SUBMITTING (claim) -> SUBMITTED (TX-B).
+    assertThat(row.get("version")).isEqualTo(2L);
 
     assertThat(paypal.submissions()).hasSize(1);
     PayoutRequest submitted = paypal.requestFor("fake-batch-1");
@@ -374,7 +375,8 @@ class PaymentGatewayIntegrationTest {
             paymentId);
     assertThat(row.get("paypal_batch_id")).isNull();
     assertThat(row.get("raw_status")).isNull();
-    assertThat(row.get("version")).isEqualTo(0L);
+    // APPROVED -> SUBMITTING (claim) -> APPROVED (transient release).
+    assertThat(row.get("version")).isEqualTo(2L);
     assertThat(paypal.submissions()).isEmpty();
     assertThat(eventTypes(paymentId))
         .containsExactly(LedgerEventType.PAYMENT_REQUESTED, LedgerEventType.DECISION_MADE);
@@ -440,7 +442,8 @@ class PaymentGatewayIntegrationTest {
         jdbcTemplate.queryForMap(
             "SELECT raw_status, version FROM payment_requests WHERE id = ?", paymentId);
     assertThat(row.get("raw_status")).isEqualTo("SUBMISSION_FAILED");
-    assertThat(row.get("version")).isEqualTo(1L);
+    // APPROVED -> SUBMITTING (claim) -> FAILED (definitive rejection).
+    assertThat(row.get("version")).isEqualTo(2L);
     assertThat(paypal.submissions()).isEmpty();
 
     LedgerEvent failure = eventOfType(paymentId, LedgerEventType.PAYPAL_STATUS_CHANGED);
@@ -494,12 +497,13 @@ class PaymentGatewayIntegrationTest {
       assertThat(paypal.awaitSubmitEntered(Duration.ofSeconds(10))).isTrue();
 
       UUID paymentId = singlePaymentId();
-      assertThat(paymentState(paymentId)).isEqualTo("APPROVED");
+      assertThat(paymentState(paymentId)).isEqualTo("SUBMITTING");
       Map<String, Object> row =
           jdbcTemplate.queryForMap(
               "SELECT paypal_batch_id, version FROM payment_requests WHERE id = ?", paymentId);
       assertThat(row.get("paypal_batch_id")).isNull();
-      assertThat(row.get("version")).isEqualTo(0L);
+      // The decision committed and the submission claim is durable before PayPal is contacted.
+      assertThat(row.get("version")).isEqualTo(1L);
       assertThat(eventTypes(paymentId))
           .containsExactly(LedgerEventType.PAYMENT_REQUESTED, LedgerEventType.DECISION_MADE);
 
@@ -805,7 +809,7 @@ class PaymentGatewayIntegrationTest {
     Long committed =
         jdbcTemplate.queryForObject(
             "SELECT COALESCE(SUM(amount_minor), 0) FROM payment_requests"
-                + " WHERE state IN ('APPROVED', 'SUBMITTED', 'SUCCEEDED')",
+                + " WHERE state IN ('APPROVED', 'SUBMITTING', 'SUBMITTED', 'SUCCEEDED')",
             Long.class);
     return committed == null ? 0 : committed;
   }

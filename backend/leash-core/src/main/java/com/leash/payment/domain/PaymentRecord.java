@@ -30,7 +30,50 @@ public record PaymentRecord(
     BudgetSnapshot budget,
     long version,
     Instant createdAt,
-    Instant updatedAt) {
+    Instant updatedAt,
+    int attemptCount,
+    Instant nextAttemptAt) {
+
+  /** Compatibility constructor for callers that do not carry reconciler retry metadata. */
+  public PaymentRecord(
+      UUID id,
+      UUID agentId,
+      String idempotencyKey,
+      String requestFingerprint,
+      String payeeEmail,
+      long amountMinor,
+      String currency,
+      String memo,
+      PaymentState state,
+      PolicyOutcome decisionOutcome,
+      List<PolicyReason> decisionReasons,
+      String paypalBatchId,
+      String rawStatus,
+      BudgetSnapshot budget,
+      long version,
+      Instant createdAt,
+      Instant updatedAt) {
+    this(
+        id,
+        agentId,
+        idempotencyKey,
+        requestFingerprint,
+        payeeEmail,
+        amountMinor,
+        currency,
+        memo,
+        state,
+        decisionOutcome,
+        decisionReasons,
+        paypalBatchId,
+        rawStatus,
+        budget,
+        version,
+        createdAt,
+        updatedAt,
+        0,
+        null);
+  }
 
   public PaymentRecord {
     Objects.requireNonNull(id, "id is required");
@@ -56,6 +99,9 @@ public record PaymentRecord(
     Objects.requireNonNull(budget, "budget is required");
     if (version < 0) {
       throw new IllegalArgumentException("version must not be negative");
+    }
+    if (attemptCount < 0) {
+      throw new IllegalArgumentException("attemptCount must not be negative");
     }
     Objects.requireNonNull(createdAt, "createdAt is required");
     Objects.requireNonNull(updatedAt, "updatedAt is required");

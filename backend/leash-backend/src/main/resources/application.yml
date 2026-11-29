@@ -77,6 +77,11 @@ leash:
     approved-retry-after: ${LEASH_RECONCILER_APPROVED_RETRY_AFTER:60s}
     submitted-poll-after: ${LEASH_RECONCILER_SUBMITTED_POLL_AFTER:10m}
     batch-size: ${LEASH_RECONCILER_BATCH_SIZE:100}
+  webhook-replay:
+    enabled: ${LEASH_WEBHOOK_REPLAY_ENABLED:true}
+    interval: ${LEASH_WEBHOOK_REPLAY_INTERVAL:60s}
+    min-age: ${LEASH_WEBHOOK_REPLAY_MIN_AGE:30s}
+    batch-size: ${LEASH_WEBHOOK_REPLAY_BATCH_SIZE:100}
   demo:
     agent-name: ${LEASH_DEMO_AGENT_NAME:Invoice Agent}
     weekly-limit-minor: ${LEASH_DEMO_WEEKLY_LIMIT_MINOR:200000}
@@ -120,6 +125,8 @@ spring:
       on-profile: test
 leash:
   reconciler:
+    enabled: false
+  webhook-replay:
     enabled: false
 logging:
   level:

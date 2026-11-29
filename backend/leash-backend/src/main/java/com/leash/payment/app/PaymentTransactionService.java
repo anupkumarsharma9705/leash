@@ -390,6 +390,49 @@ public class PaymentTransactionService {
     return trimmed;
   }
 
+  /**
+   * Claims one {@code APPROVED} payment for submission.
+   *
+   * <p>The short transaction moves the row to {@code SUBMITTING} before PayPal is called. Exactly
+   * one caller wins the optimistic-lock compare-and-set; a replay or a second instance sees {@code
+   * SUBMITTING} instead of a stale {@code APPROVED}. The claim is persisted, so a crash between
+   * this commit and TX-B leaves a row the reconciler can recover.
+   *
+   * @return the claimed row, or empty when another writer already moved it
+   */
+  @Transactional
+  public Optional<PaymentRecord> claimSubmission(UUID paymentId) {
+    Objects.requireNonNull(paymentId, "paymentId is required");
+    PaymentRecord current = requirePayment(paymentId);
+    if (current.state() != PaymentState.APPROVED) {
+      return Optional.empty();
+    }
+    try {
+      PaymentState next = stateMachine.transition(current.state(), PaymentState.SUBMITTING);
+      return Optional.of(
+          paymentStore.updateState(paymentId, current.version(), next, clock.instant()));
+    } catch (OptimisticLockingFailureException exception) {
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Releases a submission claim after a transient PayPal failure.
+   *
+   * <p>The row returns to {@code APPROVED} so the reconciler owns the retry with the same PayPal
+   * idempotency key. A row that already moved to a terminal state is returned unchanged.
+   */
+  @Transactional
+  public PaymentRecord releaseSubmission(UUID paymentId) {
+    Objects.requireNonNull(paymentId, "paymentId is required");
+    PaymentRecord current = requirePayment(paymentId);
+    if (current.state() != PaymentState.SUBMITTING) {
+      return current;
+    }
+    PaymentState next = stateMachine.transition(current.state(), PaymentState.APPROVED);
+    return paymentStore.updateState(paymentId, current.version(), next, clock.instant());
+  }
+
   /** TX-B: records a successful PayPal submission. */
   @Transactional
   public PaymentRecord markSubmitted(UUID paymentId, PayoutSubmission submission) {
@@ -412,9 +455,9 @@ public class PaymentTransactionService {
         || current.state() == PaymentState.FAILED) {
       return current;
     }
-    if (current.state() != PaymentState.APPROVED) {
+    if (current.state() != PaymentState.APPROVED && current.state() != PaymentState.SUBMITTING) {
       log.warn(
-          "Ignoring a PayPal submission for a payment that is not APPROVED: paymentId={} state={}",
+          "Ignoring a PayPal submission for a payment that is not claimable: paymentId={} state={}",
           paymentId,
           current.state());
       return current;
@@ -481,9 +524,9 @@ public class PaymentTransactionService {
           current.state());
       return current;
     }
-    if (current.state() != PaymentState.APPROVED) {
+    if (current.state() != PaymentState.APPROVED && current.state() != PaymentState.SUBMITTING) {
       log.warn(
-          "Ignoring a submission failure for a payment that is not APPROVED: paymentId={} state={}",
+          "Ignoring a submission failure for a payment that is not claimable: paymentId={} state={}",
           paymentId,
           current.state());
       return current;
@@ -553,7 +596,7 @@ public class PaymentTransactionService {
       return;
     }
 
-    if (current.state() == PaymentState.APPROVED) {
+    if (current.state() == PaymentState.APPROVED || current.state() == PaymentState.SUBMITTING) {
       throw new IllegalStateException(
           "Payment is not SUBMITTED yet; retry the webhook: " + webhook.paymentId());
     }
@@ -616,7 +659,9 @@ public class PaymentTransactionService {
   private PaymentRecord retryAfterLostWebhookRace(
       PaymentRecord current, PayoutItemWebhook webhook, PaymentState next) {
     PaymentRecord latest = paymentStore.findById(current.id()).orElse(null);
-    if (latest == null || latest.state() == PaymentState.APPROVED) {
+    if (latest == null
+        || latest.state() == PaymentState.APPROVED
+        || latest.state() == PaymentState.SUBMITTING) {
       throw new OptimisticLockingFailureException(
           "Payment is still being submitted: " + current.id());
     }

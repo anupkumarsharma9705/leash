@@ -13,6 +13,7 @@ function toneForPaymentState(state: PaymentState): Tone {
     case 'PENDING_APPROVAL':
       return 'warning'
     case 'APPROVED':
+    case 'SUBMITTING':
     case 'SUBMITTED':
       return 'info'
     case 'SUCCEEDED':

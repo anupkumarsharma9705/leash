@@ -6,12 +6,9 @@ import com.leash.payment.domain.PaymentState;
 import com.leash.paypal.PayPalPayoutStatus;
 import com.leash.paypal.PayPalPayoutsClient;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,7 +22,7 @@ import org.springframework.stereotype.Service;
  * <p>Every pass has two independent jobs:
  *
  * <ol>
- *   <li>Resubmit {@code APPROVED} rows older than the retry threshold. PayPal receives the same
+ *   <li>Resubmit {@code APPROVED} and stale {@code SUBMITTING} rows. PayPal receives the same
  *       payment id as its idempotency key, so a retry cannot create a second payout.
  *   <li>Poll PayPal for {@code SUBMITTED} rows older than the poll threshold. Only a {@code
  *       SUBMITTED} row can move, so a late or contradictory status can never regress a terminal
@@ -37,8 +34,13 @@ import org.springframework.stereotype.Service;
  *
  * <p>The gateway does not throw for expected PayPal failures: it returns the payment in {@code
  * APPROVED} when a submission was transiently unavailable. A pass therefore counts a retry as
- * successful only when the returned payment actually left {@code APPROVED}; a payment that stays
- * {@code APPROVED} is a failed attempt and is retried with per-payment exponential backoff.
+ * successful only when the returned payment actually left {@code APPROVED}/{@code SUBMITTING}. A
+ * payment that stays {@code APPROVED} is a failed attempt and is retried with per-payment
+ * exponential backoff.
+ *
+ * <p>Retry state is persisted on {@code payment_requests}: {@code attempt_count} and {@code
+ * next_attempt_at}. A restart or a second instance therefore keeps the same backoff, and the SQL
+ * increment prevents two instances from losing an attempt.
  *
  * <p>Circuit breaker: after {@link ReconcilerProperties#maxConsecutiveFailures()} consecutive
  * failed passes, the reconciler pauses for {@link ReconcilerProperties#circuitBreakerPause()}. A
@@ -57,14 +59,9 @@ public class PaymentReconciler {
   private final ReconcilerProperties properties;
   private final Clock clock;
 
-  // Circuit breaker state
+  // Circuit breaker state. The per-payment retry state lives in the database.
   private final AtomicInteger consecutiveFailures = new AtomicInteger(0);
   private volatile Instant circuitBreakerUntil = Instant.EPOCH;
-
-  // Per-payment backoff: paymentId -> failed attempts and the earliest next attempt.
-  private final Map<UUID, RetryState> retries = new ConcurrentHashMap<>();
-
-  private record RetryState(int failures, Instant nextAttemptAt) {}
 
   public PaymentReconciler(
       PaymentStore paymentStore,
@@ -126,32 +123,31 @@ public class PaymentReconciler {
     int transitions = 0;
     int failures = 0;
 
-    List<PaymentRecord> approved =
-        paymentStore.findStaleByState(
-            PaymentState.APPROVED,
-            now.minus(properties.approvedRetryAfter()),
-            properties.batchSize());
-    for (PaymentRecord record : approved) {
-      if (isInBackoff(record.id(), now)) {
-        continue;
-      }
+    List<PaymentRecord> submissions =
+        paymentStore.findStaleSubmissions(
+            now.minus(properties.approvedRetryAfter()), now, properties.batchSize());
+    for (PaymentRecord record : submissions) {
       try {
-        PaymentResult result = gateway.retryApproved(record);
+        PaymentResult result = gateway.retrySubmission(record);
         if (result.state() == PaymentState.APPROVED) {
-          // The gateway swallowed a transient PayPal/credentials failure. The payment is still
-          // APPROVED, so this attempt did not repair it.
+          // The gateway released a transient failure back to APPROVED. The payment is still not
+          // repaired, so this attempt is a failure, not a retry.
           failures++;
           recordFailure(record.id(), now);
           log.warn("Reconciler retry did not leave APPROVED; deferring: paymentId={}", record.id());
+        } else if (result.state() == PaymentState.SUBMITTING) {
+          // Another instance or a replay won the claim after this pass read the row. It owns the
+          // submission; this pass neither succeeded nor failed.
+          log.debug("Reconciler lost the submission claim: paymentId={}", record.id());
         } else {
           retried++;
-          retries.remove(record.id());
+          paymentStore.clearRetryState(record.id());
         }
       } catch (RuntimeException exception) {
         failures++;
         recordFailure(record.id(), now);
         log.warn(
-            "Reconciler could not retry a payment; it stays APPROVED: paymentId={}",
+            "Reconciler could not retry a payment; it stays recoverable: paymentId={}",
             record.id(),
             exception);
       }
@@ -161,11 +157,9 @@ public class PaymentReconciler {
         paymentStore.findStaleByState(
             PaymentState.SUBMITTED,
             now.minus(properties.submittedPollAfter()),
+            now,
             properties.batchSize());
     for (PaymentRecord record : submitted) {
-      if (isInBackoff(record.id(), now)) {
-        continue;
-      }
       if (record.paypalBatchId() == null || record.paypalBatchId().isBlank()) {
         failures++;
         recordFailure(record.id(), now);
@@ -181,13 +175,13 @@ public class PaymentReconciler {
         if (updated.state() == PaymentState.SUCCEEDED || updated.state() == PaymentState.FAILED) {
           transitions++;
         }
-        retries.remove(record.id());
+        paymentStore.clearRetryState(record.id());
       } catch (OptimisticLockingFailureException exception) {
         PaymentRecord latest = paymentStore.findById(record.id()).orElse(null);
         if (latest != null && latest.state() != PaymentState.SUBMITTED) {
           // A webhook or another poll won the race and already moved the payment. This pass did
           // not fail; the authoritative state is terminal.
-          retries.remove(record.id());
+          paymentStore.clearRetryState(record.id());
           log.info(
               "Reconciler poll lost a concurrent update; payment is now {}: paymentId={}",
               latest.state(),
@@ -210,8 +204,6 @@ public class PaymentReconciler {
       }
     }
 
-    pruneRetries();
-
     ReconciliationSummary summary =
         new ReconciliationSummary(retried, polled, transitions, failures);
     if (retried > 0 || polled > 0 || failures > 0) {
@@ -225,48 +217,8 @@ public class PaymentReconciler {
     return summary;
   }
 
-  private boolean isInBackoff(UUID paymentId, Instant now) {
-    RetryState state = retries.get(paymentId);
-    return state != null && now.isBefore(state.nextAttemptAt());
-  }
-
   private void recordFailure(UUID paymentId, Instant now) {
-    retries.compute(
-        paymentId,
-        (id, current) -> {
-          int failures = current == null ? 1 : current.failures() + 1;
-          return new RetryState(failures, now.plus(backoffFor(failures)));
-        });
-  }
-
-  private Duration backoffFor(int failures) {
-    int exponent = Math.min(Math.max(failures - 1, 0), 20);
-    Duration delay;
-    try {
-      delay = properties.interval().multipliedBy(1L << exponent);
-    } catch (ArithmeticException exception) {
-      return properties.maxRetryBackoff();
-    }
-    return delay.compareTo(properties.maxRetryBackoff()) > 0 ? properties.maxRetryBackoff() : delay;
-  }
-
-  /**
-   * Drops backoff state for payments that are no longer open.
-   *
-   * <p>Without this, a payment resolved by a webhook or an admin would leave its in-memory entry
-   * behind forever. The state query is bounded to the tracked ids, so a long-running process does
-   * not accumulate stale entries.
-   */
-  private void pruneRetries() {
-    if (retries.isEmpty()) {
-      return;
-    }
-    Map<UUID, PaymentState> states = paymentStore.statesFor(retries.keySet());
-    retries
-        .keySet()
-        .removeIf(paymentId -> {
-          PaymentState state = states.get(paymentId);
-          return state != PaymentState.APPROVED && state != PaymentState.SUBMITTED;
-        });
+    paymentStore.recordRetryFailure(
+        paymentId, now, properties.interval(), properties.maxRetryBackoff());
   }
 }

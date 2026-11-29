@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -127,6 +128,16 @@ class PayPalWebhookControllerTest {
     @Override
     public boolean insertIfAbsent(WebhookEvent event) {
       return events.putIfAbsent(event.eventId(), event) == null;
+    }
+
+    @Override
+    public List<WebhookEvent> findUnprocessed(Instant receivedBefore, int limit) {
+      return events.values().stream()
+          .filter(event -> !processed.contains(event.eventId()))
+          .filter(event -> event.receivedAt().isBefore(receivedBefore))
+          .sorted((left, right) -> left.receivedAt().compareTo(right.receivedAt()))
+          .limit(limit)
+          .toList();
     }
 
     @Override

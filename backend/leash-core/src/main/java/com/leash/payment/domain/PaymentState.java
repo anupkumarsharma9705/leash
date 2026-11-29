@@ -4,6 +4,7 @@ package com.leash.payment.domain;
 public enum PaymentState {
   PENDING_APPROVAL,
   APPROVED,
+  SUBMITTING,
   SUBMITTED,
   SUCCEEDED,
   FAILED,

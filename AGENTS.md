@@ -213,12 +213,13 @@ Inject `java.time.Clock`. Never call `Instant.now()` in business code. Configura
 
 Pure Java, no Spring/JPA imports. The only place transitions happen. Illegal transition → `IllegalStateTransitionException`.
 
-States: `PENDING_APPROVAL`, `APPROVED`, `SUBMITTED`, `SUCCEEDED`, `FAILED`, `REJECTED`, `DENIED`.
+States: `PENDING_APPROVAL`, `APPROVED`, `SUBMITTING`, `SUBMITTED`, `SUCCEEDED`, `FAILED`, `REJECTED`, `DENIED`.
 
 | From | Allowed to |
 |---|---|
 | `PENDING_APPROVAL` | `APPROVED`, `REJECTED` |
-| `APPROVED` | `SUBMITTED`, `FAILED` |
+| `APPROVED` | `SUBMITTING`, `SUBMITTED`, `FAILED` |
+| `SUBMITTING` | `APPROVED`, `SUBMITTED`, `FAILED` |
 | `SUBMITTED` | `SUCCEEDED`, `FAILED` |
 | `SUCCEEDED` | — terminal |
 | `FAILED` | — terminal |
@@ -229,7 +230,8 @@ Rules:
 
 - Terminal states never move, even for out-of-order webhooks or reconciler retries.
 - A webhook may only move `SUBMITTED` forward.
-- The reconciler only acts on `APPROVED` (retry submit) and `SUBMITTED` (poll status).
+- `SUBMITTING` is the short claim between the decision commit and TX-B. A transient failure releases it back to `APPROVED`; a definitive rejection moves it to `FAILED`.
+- The reconciler acts on `APPROVED` and stale `SUBMITTING` rows (retry submit) and on `SUBMITTED` rows (poll status).
 - Every transition writes a ledger event in the same transaction.
 
 ---
@@ -300,14 +302,15 @@ A `DENY` is HTTP `201` with `decision.outcome = "DENY"`; the request is persiste
 
 - The `PESSIMISTIC_WRITE` agent lock serializes budget checks for one agent.
 - N threads racing for the last budget dollars never exceed the weekly limit (integration test with Testcontainers).
-- A crash between TX-A and PayPal submission leaves the row `APPROVED`; the reconciler finishes it.
+- A crash between TX-A and PayPal submission leaves the row `APPROVED`; a crash after the submission claim leaves it `SUBMITTING`. The reconciler finishes both with the same payment id.
 
 ### 9.4 Reconciler
 
 Scheduled job (default every 30 s, configurable):
 
-- `APPROVED` older than 60 s → retry submission (safe via `PayPal-Request-Id`).
+- `APPROVED` and stale `SUBMITTING` older than 60 s (or once the persisted per-payment backoff is due) → retry submission (safe via `PayPal-Request-Id`).
 - `SUBMITTED` older than 10 minutes → poll PayPal status.
+- Retry state (`attempt_count`, `next_attempt_at`) is persisted, so a restart keeps the same backoff.
 - Every repair writes a ledger event.
 
 ---

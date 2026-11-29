@@ -11,6 +11,7 @@ export type AgentStatus = 'ACTIVE' | 'SUSPENDED'
 export type PaymentState =
   | 'PENDING_APPROVAL'
   | 'APPROVED'
+  | 'SUBMITTING'
   | 'SUBMITTED'
   | 'SUCCEEDED'
   | 'FAILED'
