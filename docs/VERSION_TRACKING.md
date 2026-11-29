@@ -6,8 +6,8 @@ command. A phase is not complete because code merged; it is complete when its ga
 | Phase | Git tag | Artifact version | Where it lives | Verification |
 |---|---|---|---|---|
 | A1 | `phase-a1-done` | `leash-core:1.0.0-SNAPSHOT`, `leash-backend:1.0.0-SNAPSHOT` | Local Maven reactor | `scripts/gates/verify_a1.sh` |
-| A2 | `v1.0.0-core` + `phase-a2-done` | `leash-core:1.0.0` | GitHub Packages | `scripts/gates/verify_a2.sh` |
-| A3 | `phase-a3-done` | `leash-backend:1.0.0` | Render Docker + Postgres | `LEASH_DEMO_URL=… scripts/gates/verify_a3.sh` |
+| A2 | `v1.0.0-core` + `phase-a2-done` | `leash-core:1.0.0-SNAPSHOT` | GitHub Packages | `scripts/gates/verify_a2.sh` |
+| A3 | `phase-a3-done` | `leash-backend:1.0.0-SNAPSHOT` | Local Docker; Render deployment pending | `LEASH_DEMO_URL=… scripts/gates/verify_a3.sh` |
 | C1 | `phase-c1-done` | `leash-sidecar:1.0.0` | Docker image | `scripts/gates/verify_c1.sh` |
 | C2 | `phase-c2-done` | `leash-sidecar:1.1.0` | Docker image | `scripts/gates/verify_c2.sh` |
 | C3 | `phase-c3-done` | `leash-python:1.0.0`, `leash-ts:1.0.0`, `leash-go:1.0.0` | PyPI, npm, Go modules | `scripts/gates/verify_c3.sh` |
@@ -23,11 +23,13 @@ command. A phase is not complete because code merged; it is complete when its ga
 <dependency>
   <groupId>com.leash</groupId>
   <artifactId>leash-core</artifactId>
-  <version>1.0.0</version>
+  <version>1.0.0-SNAPSHOT</version>
 </dependency>
 ```
 
-Repository for consumers (snapshots and releases):
+The current GitHub Packages artifact is a snapshot. `v1.0.0-core` is a milestone tag for that
+snapshot publish, not a stable `1.0.0` release; a stable release would require bumping the reactor
+version and republishing. Repository for consumers (snapshots and releases):
 
 ```xml
 <repository>

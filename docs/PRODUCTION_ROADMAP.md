@@ -79,7 +79,8 @@ Anti-deviation rules:
 - `mvn dependency:get` works in a fresh project.
 - Tag `v1.0.0-core`, then `phase-a2-done`.
 
-**Completed version**: `leash-core:1.0.0` (GitHub Packages).
+**Completed version**: `leash-core:1.0.0-SNAPSHOT` (GitHub Packages). The `v1.0.0-core` tag is a
+milestone marker for the snapshot publish; it is not a stable `1.0.0` release.
 
 ### A3. Hosted demo
 
@@ -106,7 +107,8 @@ Anti-deviation rules:
 - External clean-clone run takes under 10 minutes.
 - Tag `phase-a3-done`.
 
-**Completed version**: `leash-backend:1.0.0` deployed.
+**Completed version**: `leash-backend:1.0.0-SNAPSHOT`, verified in a local container. The public
+Render deployment is still pending.
 
 ---
 

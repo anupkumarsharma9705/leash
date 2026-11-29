@@ -1,6 +1,7 @@
 # Submission checklist
 
-Status on **2026-11-12**. Deadline: **18:00 IST**. Frozen after submission.
+Judged submission snapshot: **2026-11-12, 18:00 IST**. This checklist is maintained for
+post-submission Phase A work; last updated **2026-11-28**.
 
 | # | Item | Status | Evidence / owner action |
 |---|---|---|---|
@@ -12,7 +13,7 @@ Status on **2026-11-12**. Deadline: **18:00 IST**. Frozen after submission.
 | 6 | Real sandbox payout and verified webhook shown | **Blocked** | Needs `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, a funded sandbox recipient, and `PAYPAL_WEBHOOK_ID`. WireMock tests are not a substitute. Run [`gate-g1-runbook.md`](gate-g1-runbook.md) before recording. |
 | 7 | No API keys committed; secret scan clean | **Done locally** | `.env` is ignored, `.env.example` has placeholders only, and the working-tree scan is clean. `.gstack/` is now fully ignored; it contains a local terminal token. Re-run before the first push; rotate on any hit. |
 | 8 | Test credentials provided | **Done** | Local console: `admin` / `admin-test-password` (BCrypt hash in README §4.2). Change for any shared deployment. |
-| 9 | Submission frozen after the deadline | **Pending** | No commits, README edits, or video swaps after 18:00 IST until winners are announced. |
+| 9 | Submission frozen after the deadline | **No longer applicable** | The original 2026-11-12 deadline has passed. Phase A work is tracked separately in `PROGRESS.md` and is not part of the judged snapshot. |
 
 ## What is verified
 
