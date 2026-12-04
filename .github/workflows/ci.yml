@@ -29,6 +29,13 @@ jobs:
       - name: Verify
         run: ./mvnw -B verify
 
+      # Report only: the enforced gate is the policy-package check in leash-core.
+      - name: Whole-backend coverage (report only)
+        run: |
+          awk -F, 'FNR>1 {m += $8; c += $9} END {printf "whole-backend line coverage (report only): %.1f%%\n", 100*c/(c+m)}' \
+            leash-core/target/site/jacoco/jacoco.csv \
+            leash-backend/target/site/jacoco/jacoco.csv
+
       - name: Core purity (no Spring or JPA imports)
         run: |
           if grep -RE "import (org\.springframework|jakarta\.)" leash-core/src/main; then

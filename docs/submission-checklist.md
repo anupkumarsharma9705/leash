@@ -1,7 +1,7 @@
 # Submission checklist
 
 Judged submission snapshot: **2026-11-12, 18:00 IST**. This checklist is maintained for
-post-submission Phase A work; last updated **2026-11-28**.
+post-submission Phase A work; last updated **2026-12-04**.
 
 | # | Item | Status | Evidence / owner action |
 |---|---|---|---|
@@ -17,8 +17,9 @@ post-submission Phase A work; last updated **2026-11-28**.
 
 ## What is verified
 
-- Backend: **386 tests**, 0 failures, 0 errors, 0 skipped; 213 Java files Spotless-clean; policy
-  coverage **97.5%** (115/118).
+- Backend: **408 tests**, 0 failures, 0 errors, 0 skipped; 216 Java files Spotless-clean;
+  `com/leash/policy/**` coverage **97.5%** (115/118), not whole-backend coverage. The full report is
+  at `leash-core/target/site/jacoco/index.html`.
 - Frontend: TypeScript strict build and lint clean.
 - Live browser: sign-in, ledger, filters, timeline, approval confirmation and approval, policy save,
   suspend/resume, demo nav, LLM gating, and a scripted run whose repeat replays all three payments.

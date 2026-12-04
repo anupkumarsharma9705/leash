@@ -351,14 +351,43 @@ credentials, never calls PayPal, and its output cannot bypass policy.
 
 ## 11. Verification
 
-Recorded on 2026-11-27:
+Recorded on 2026-12-04:
 
-- Backend `.\mvnw.cmd -B verify`: **BUILD SUCCESS**, **386 tests**, 0 failures, 0 errors, 0 skipped.
-- Spotless: **213 Java files clean**.
-- JaCoCo policy gate: **97.5% line coverage** (115/118), minimum 90%.
+- Backend `.\mvnw.cmd -B verify`: **BUILD SUCCESS**, **408 tests** (199 `leash-core` + 209
+  `leash-backend`), 0 failures, 0 errors, 0 skipped.
+- Spotless: **216 Java files clean**.
+- JaCoCo policy gate: **97.5% line coverage** (115/118) for `com/leash/policy/**`, minimum 90%.
+  This is policy-package coverage, not whole-backend coverage. The full report is at
+  `leash-core/target/site/jacoco/index.html`.
 - Frontend `npm run build`: TypeScript strict pass with Vite 6.4.6, 109 modules, 1,590.54 kB JS /
   453.02 kB gzip, 35.07 kB CSS / 7.06 kB gzip.
 - Frontend `npm run lint`: clean.
+
+### Coverage scope
+
+The 97.5% figure is not whole-backend coverage. It is the line coverage of the policy package,
+measured by the `check-policy-coverage` execution in `backend/leash-core/pom.xml`.
+
+- Gate include:
+
+  ```xml
+  <includes>
+    <include>com/leash/policy/**</include>
+  </includes>
+  ```
+
+- Gate counter: `LINE`, `COVEREDRATIO >= 0.90` (`${leash.core.coverage.minimum}`, currently `0.90`).
+- Reproduce: `cd backend && ./mvnw -B verify` (Windows: `.\mvnw.cmd -B verify`), then open
+  `leash-core/target/site/jacoco/index.html`.
+- Whole-backend coverage is report-only and is not the 97.5% figure. Both modules write a report:
+  `leash-core/target/site/jacoco/index.html` and `leash-backend/target/site/jacoco/index.html`. The
+  combined line coverage from the two `jacoco.csv` files was **86.4%** on 2026-12-04:
+
+  ```bash
+  awk -F, 'FNR>1 {m += $8; c += $9} END {printf "whole-backend line coverage: %.1f%%\n", 100*c/(c+m)}' \
+    leash-core/target/site/jacoco/jacoco.csv \
+    leash-backend/target/site/jacoco/jacoco.csv
+  ```
 
 The container and live-browser evidence below was recorded on 2026-11-12; the current source was
 re-verified with the backend and frontend commands above.

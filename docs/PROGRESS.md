@@ -1,6 +1,6 @@
 # PROGRESS
 
-Updated: **2026-11-27 (Fri, IST)** - Phase **A** complete (A1, A2, and A3 local verification); CEO audit critical/high fixes applied; production path is **A -> C -> B**.
+Updated: **2026-12-04 (Fri, IST)** - Phase **A** complete (A1, A2, and A3 local verification); CEO audit critical/high fixes applied; production path is **A -> C -> B**.
 
 > Keep this file current every slice: done, assumptions, blockers, next slice (`PROJECT_RULES.md` K.14, `AGENTS.md` 23).
 
@@ -294,9 +294,12 @@ Updated: **2026-11-27 (Fri, IST)** - Phase **A** complete (A1, A2, and A3 local 
 ## Verification (real output)
 
 - `.\mvnw.cmd -B verify` -> **BUILD SUCCESS**.
-- Tests: **386 run, 0 failures, 0 errors, 0 skipped**.
-- Spotless: **213 Java files clean, 0 need changes**.
-- JaCoCo gate: **policy package 97.5% line coverage** (115/118 lines), minimum 90%.
+- Tests: **408 run** (199 `leash-core` + 209 `leash-backend`), 0 failures, 0 errors, 0 skipped.
+- Spotless: **216 Java files clean, 0 need changes**.
+- JaCoCo gate: **policy package 97.5% line coverage** (115/118 lines), minimum 90%. This is
+  `com/leash/policy/**` only, not whole-backend coverage. The full reports are
+  `leash-core/target/site/jacoco/index.html` and `leash-backend/target/site/jacoco/index.html`;
+  combined whole-backend line coverage was **86.4%**, report-only.
 - Frontend `npm run build` -> **success**; TypeScript strict pass; Vite 6.4.6 bundle 109 modules, 1,590.54 kB JS and 35.07 kB CSS (453.02 kB JS gzip, 7.06 kB CSS gzip). Vite warns that the chunk exceeds 500 kB because AG Grid is bundled whole; accepted for the console.
 - Frontend `npm run lint` -> **0 errors, 0 warnings**.
 - Live proxy probe against the local backend: `/actuator/health` `200`, app HTML served, admin list `200`, create with CSRF `201`, wrong password `401`, write without CSRF `403 INVALID_CSRF_TOKEN`.
